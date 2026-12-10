@@ -5,40 +5,12 @@ import pytest
 
 import click
 import click.core
-import click.parser
-import click.shell_completion
 import click.utils
 
 
 @pytest.mark.parametrize(
     ("module", "name", "target"),
     [
-        # Stream helpers, re-exported from both `click` and `click.utils`.
-        (click, "get_binary_stream", click.utils._get_binary_stream),
-        (click, "get_text_stream", click.utils._get_text_stream),
-        (click.utils, "get_binary_stream", click.utils._get_binary_stream),
-        (click.utils, "get_text_stream", click.utils._get_text_stream),
-        # Command-class aliases, re-exported from `click` and `click.core`.
-        (click, "BaseCommand", click.core._BaseCommand),
-        (click, "MultiCommand", click.core._MultiCommand),
-        (click.core, "BaseCommand", click.core._BaseCommand),
-        (click.core, "MultiCommand", click.core._MultiCommand),
-        # Old parser API (moved to `optparse`); `OptionParser` is also
-        # re-exported from the top-level `click` namespace.
-        (click, "OptionParser", click.parser._OptionParser),
-        (click.parser, "OptionParser", click.parser._OptionParser),
-        (click.parser, "Argument", click.parser._Argument),
-        (click.parser, "Option", click.parser._Option),
-        (click.parser, "split_opt", click.parser._split_opt),
-        (click.parser, "normalize_opt", click.parser._normalize_opt),
-        (click.parser, "ParsingState", click.parser._ParsingState),
-        (click.parser, "split_arg_string", click.shell_completion.split_arg_string),
-        # Deprecated `click.utils` utilities.
-        (click.utils, "LazyFile", click.utils._LazyFile),
-        (click.utils, "KeepOpenFile", click.utils._KeepOpenFile),
-        (click.utils, "make_default_short_help", click.utils._make_default_short_help),
-        (click.utils, "PacifyFlushWrapper", click.utils._PacifyFlushWrapper),
-        (click.utils, "safecall", click.utils._safecall),
         # Version metadata attribute.
         (click, "__version__", importlib.metadata.version("click")),
     ],
@@ -53,7 +25,7 @@ def test_attr_deprecated(module, name, target):
 
 @pytest.mark.parametrize(
     "module",
-    [click, click.core, click.parser, click.utils],
+    [click, click.core, click.utils],
     ids=lambda m: m.__name__,
 )
 def test_unknown_attribute_raises(module):
@@ -61,52 +33,66 @@ def test_unknown_attribute_raises(module):
         _ = module.no_such_attribute
 
 
-def test_context_protected_args_deprecated():
-    ctx = click.Context(click.Command("cli"))
-
-    with pytest.warns(DeprecationWarning, match="protected_args"):
-        assert ctx.protected_args == []
-
-
-@pytest.mark.parametrize(
-    ("param", "expected"),
-    [
-        (click.Option(["-t", "--times"]), "--times"),
-        (click.Argument(["filename"]), "FILENAME"),
-    ],
-    ids=["option", "argument"],
-)
-def test_parameter_human_readable_name_deprecated(param, expected):
-    with pytest.warns(DeprecationWarning, match="human_readable_name"):
-        assert param.human_readable_name == expected
-
-    assert param.spec == expected
-
-
-@pytest.mark.parametrize("base", [click.Parameter, click.Option, click.Argument])
-def test_parameter_human_readable_name_override_deprecated(base):
-    """Click reads ``spec``, so an override of the old property has no effect."""
-    with pytest.warns(DeprecationWarning, match="Override 'spec' instead"):
-
-        class Custom(base):  # type: ignore[misc, valid-type]
-            @property
-            def human_readable_name(self) -> str:
-                return "custom"
-
-
 @pytest.mark.parametrize("base", [click.Parameter, click.Option, click.Argument])
 def test_parameter_subclass_without_override_is_silent(base):
-    """The warning names a subclass that overrides the property, and no other."""
+    """The warning names a subclass that overrides a deprecated method, and no
+    other.
+    """
     with warnings.catch_warnings(action="error", category=DeprecationWarning):
 
         class Custom(base):  # type: ignore[misc, valid-type]
             pass
 
 
-def test_isolated_filesystem_deprecated(runner):
-    with pytest.warns(DeprecationWarning, match="isolated_filesystem"):
-        with runner.isolated_filesystem():
-            pass
+@pytest.mark.parametrize(
+    ("param", "args", "expect"),
+    [
+        (click.Option(["--fruit"], default="apple"), [], "apple"),
+        (click.Option(["--fruit"]), ["--fruit", "kiwi"], "kiwi"),
+        (click.Argument(["fruit"]), ["kiwi"], "kiwi"),
+    ],
+    ids=["option-default", "option-commandline", "argument"],
+)
+def test_parameter_consume_value_deprecated(param, args, expect):
+    cli = click.Command("cli", params=[param])
+    ctx = cli.make_context("cli", args, resilient_parsing=True)
+    opts = {param.name: expect} if args else {}
+
+    with pytest.warns(DeprecationWarning, match="consume_value"):
+        value, _ = param.consume_value(ctx, opts)
+
+    assert value == expect
+
+
+@pytest.mark.parametrize("base", [click.Parameter, click.Option, click.Argument])
+def test_parameter_consume_value_override_deprecated(base):
+    with pytest.warns(DeprecationWarning, match="overrides 'consume_value'"):
+
+        class Custom(base):  # type: ignore[misc, valid-type]
+            def consume_value(self, ctx, opts):
+                return super().consume_value(ctx, opts)
+
+
+def test_parameter_consume_value_override_still_called(runner):
+    """Click calls an override until the method is removed."""
+    with pytest.warns(DeprecationWarning, match="overrides 'consume_value'"):
+
+        class UpperOption(click.Option):
+            def consume_value(self, ctx, opts):
+                value, source = super().consume_value(ctx, opts)
+                return value.upper(), source
+
+    @click.command()
+    @click.option("--fruit", cls=UpperOption)
+    def cli(fruit):
+        return fruit
+
+    with pytest.warns(DeprecationWarning, match="'consume_value' is deprecated"):
+        result = runner.invoke(
+            cli, ["--fruit", "kiwi"], standalone_mode=False, catch_exceptions=False
+        )
+
+    assert result.return_value == "KIWI"
 
 
 @pytest.mark.parametrize(
@@ -206,9 +192,9 @@ def test_usable_name_not_deprecated(recwarn, make_param):
         pytest.param(lambda: click.Argument(["0foo"]), id="non-identifier"),
     ],
 )
-def test_unusable_name_names_the_release_that_refuses_it(make_param):
-    """Both refusals name the release that turns the warning into an error."""
-    match = r"will raise a TypeError in Click 9\.0"
+def test_unusable_name_says_it_will_raise(make_param):
+    """Both refusals say a future release turns the warning into an error."""
+    match = r"will raise a TypeError in a future Click release"
     with pytest.warns(DeprecationWarning, match=match):
         make_param()
 
